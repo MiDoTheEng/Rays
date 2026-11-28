@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Rays" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/rays_bg</item>
+        <item name="android:windowBackground">@color/rays_bg</item>
+    </style>
+    <color name="rays_bg">#0E1726</color>
+</resources>

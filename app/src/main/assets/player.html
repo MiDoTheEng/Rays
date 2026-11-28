@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rays</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+    font-family: system-ui, "Segoe UI", Roboto, sans-serif; color: #EAF0FA; }
+  video { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; background: #000; }
+  #start { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 38%, #203152 0%, #0E1726 65%); cursor: pointer; z-index: 5; }
+  #start h1 { font-size: 64px; margin: 0; letter-spacing: 6px;
+    background: linear-gradient(90deg, #FFB547, #FF7A45); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  #start p { color: #8C9BB5; margin: 10px 0 0; }
+  .go { margin-top: 26px; padding: 15px 40px; border-radius: 999px; background: #FFB547; color: #0E1726;
+    font-weight: 700; font-size: 18px; box-shadow: 0 8px 30px rgba(255,181,71,.35); }
+  #bar { position: fixed; right: 16px; bottom: 16px; display: flex; gap: 8px; opacity: 0; transition: opacity .25s; z-index: 4; }
+  body:hover #bar { opacity: 1; }
+  #bar button { border: 0; border-radius: 999px; padding: 10px 16px; background: rgba(23,35,59,.85); color: #EAF0FA;
+    font-size: 14px; cursor: pointer; }
+  #status { position: fixed; left: 16px; top: 14px; font-size: 13px; color: #FFB547; z-index: 4; text-shadow: 0 1px 3px #000; }
+</style>
+</head>
+<body>
+<video id="v" playsinline></video>
+<div id="status"></div>
+<div id="bar">
+  <button id="mute">Mute</button>
+  <button id="fs">Full screen</button>
+</div>
+<div id="start">
+  <h1>RAYS</h1>
+  <p>Your tablet's screen is ready.</p>
+  <div class="go">Click to watch</div>
+  <p style="font-size:13px">Double-click the picture for full screen</p>
+</div>
+<script>
+  const v = document.getElementById('v');
+  const st = document.getElementById('status');
+  let player = null, retryTimer = null, stallCount = 0, lastTime = -1;
+
+  function status(t) { st.textContent = t || ''; }
+
+  function loadScript(src) {
+    return new Promise((ok, fail) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = ok; s.onerror = fail;
+      document.head.appendChild(s);
+    });
+  }
+
+  function retry() {
+    clearTimeout(retryTimer);
+    status('Reconnecting…');
+    retryTimer = setTimeout(play, 1500);
+  }
+
+  function play() {
+    if (player) { try { player.destroy(); } catch (e) {} player = null; }
+    if (!window.mpegts || !mpegts.getFeatureList().mseLivePlayback) {
+      status('This browser can\'t play the stream – use Chrome, Edge or Firefox.');
+      return;
+    }
+    player = mpegts.createPlayer(
+      { type: 'mpegts', isLive: true, url: '/live.ts' },
+      {
+        enableWorker: true, enableStashBuffer: false, stashInitialSize: 128 * 1024, lazyLoad: false,
+        liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 1.2, liveBufferLatencyMinRemain: 0.2,
+        liveSync: true, liveSyncMaxLatency: 1.2, liveSyncTargetLatency: 0.4,
+        autoCleanupSourceBuffer: true
+      }
+    );
+    player.attachMediaElement(v);
+    player.on(mpegts.Events.ERROR, retry);
+    player.on(mpegts.Events.LOADING_COMPLETE, retry);
+    player.load();
+    const p = player.play();
+    if (p && p.catch) p.catch(() => {});
+    stallCount = 0;
+    status('');
+  }
+
+  // Keep it live: jump ahead if we fall behind, reconnect if the picture freezes.
+  setInterval(() => {
+    if (!player) return;
+    if (v.buffered.length) {
+      const end = v.buffered.end(v.buffered.length - 1);
+      if (end - v.currentTime > 2) v.currentTime = end - 0.3;
+    }
+    if (!v.paused && v.currentTime === lastTime) {
+      if (++stallCount >= 5) retry();
+    } else {
+      stallCount = 0;
+      if (st.textContent === 'Reconnecting…') status('');
+    }
+    lastTime = v.currentTime;
+  }, 1000);
+
+  document.getElementById('start').onclick = async () => {
+    document.getElementById('start').style.display = 'none';
+    status('Connecting…');
+    try { await loadScript('/mpegts.js'); }
+    catch (e) {
+      try { await loadScript('https://cdn.jsdelivr.net/npm/mpegts.js@1/dist/mpegts.js'); } catch (e2) {}
+    }
+    play();
+  };
+
+  function fullscreen() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  }
+  v.ondblclick = fullscreen;
+  document.getElementById('fs').onclick = fullscreen;
+  document.getElementById('mute').onclick = (e) => {
+    v.muted = !v.muted;
+    e.target.textContent = v.muted ? 'Unmute' : 'Mute';
+  };
+</script>
+</body>
+</html>

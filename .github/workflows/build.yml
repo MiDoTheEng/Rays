@@ -1,0 +1,59 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Bundle the PC player library
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fsSL -o app/src/main/assets/mpegts.js https://cdn.jsdelivr.net/npm/mpegts.js@1/dist/mpegts.js \
+            || curl -fsSL -o app/src/main/assets/mpegts.js https://unpkg.com/mpegts.js@1/dist/mpegts.js
+          ls -l app/src/main/assets
+
+      - name: Build
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Show compile errors
+        if: failure()
+        run: |
+          grep -E "^e: |error:|What went wrong" -A3 build.log | head -60 | while IFS= read -r line; do echo "::error::$line"; done
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk Rays.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rays-apk
+          path: Rays.apk
+
+      - name: Publish to the "latest" release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Rays (latest build)
+          body: "Built from ${{ github.sha }}. Download Rays.apk on your tablet and install it."
+          prerelease: false
+          make_latest: true
+          files: Rays.apk
