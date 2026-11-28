@@ -27,7 +27,7 @@ class StreamServer(private val context: Context, private val onViewerJoined: () 
     }
 
     private class Client(val socket: Socket) {
-        val queue = LinkedBlockingQueue<ByteArray>(600)
+        val queue = LinkedBlockingQueue<ByteArray>(120) // ~1.5 s; more than that is dropped, not delayed
         @Volatile var waitingForKey = true
         @Volatile var alive = true
     }
@@ -119,6 +119,8 @@ class StreamServer(private val context: Context, private val onViewerJoined: () 
         out.flush()
         if (method == "HEAD") return
         s.soTimeout = 0
+        // Small socket buffer: if Wi-Fi slows down we drop old frames instead of piling up delay.
+        try { s.sendBufferSize = 192 * 1024 } catch (_: Exception) {}
         val c = Client(s)
         clients.add(c)
         RaysState.viewers.value = clients.size

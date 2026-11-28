@@ -154,14 +154,31 @@ class MirrorService : Service() {
         var size = sizes.last()
         for (s in sizes) {
             val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            try {
-                c.configure(videoFormat(s.first, s.second, hd && s.first >= 1920), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec = c
-                size = s
-                break
-            } catch (e: Exception) {
-                c.release()
+            val high = hd && s.first >= 1920
+            // First try with the low-delay extras; if this encoder dislikes them, plain settings.
+            val attempts = listOf(true, false)
+            for (lowDelay in attempts) {
+                try {
+                    val fmt = videoFormat(s.first, s.second, high, lowDelay)
+                    if (lowDelay) {
+                        try {
+                            val caps = c.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).encoderCapabilities
+                            if (caps.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)) {
+                                // Even frame sizes: no bursts that wait on the network.
+                                fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    codec = c
+                    size = s
+                    break
+                } catch (e: Exception) {
+                    try { c.reset() } catch (_: Exception) {}
+                }
             }
+            if (codec != null) break
+            c.release()
         }
         if (codec == null) throw IllegalStateException("video encoder unavailable")
         val surface = codec.createInputSurface()
@@ -196,14 +213,18 @@ class MirrorService : Service() {
         Caster.onMirroringStarted()
     }
 
-    private fun videoFormat(w: Int, h: Int, high: Boolean): MediaFormat =
+    private fun videoFormat(w: Int, h: Int, high: Boolean, lowDelay: Boolean): MediaFormat =
         MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, if (high) 6_000_000 else 3_500_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
-            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            setInteger(MediaFormat.KEY_PRIORITY, 0) // real-time
+            if (lowDelay) {
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) // no frame reordering = no waiting for future frames
+                if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LATENCY, 1) // hand each frame out at once
+            }
         }
 
     private fun acquireLocks() {

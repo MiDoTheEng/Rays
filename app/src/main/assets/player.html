@@ -67,9 +67,9 @@
       { type: 'mpegts', isLive: true, url: location.origin + '/live.ts' },
       {
         enableWorker: true, enableStashBuffer: false, stashInitialSize: 128 * 1024, lazyLoad: false,
-        liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 1.2, liveBufferLatencyMinRemain: 0.2,
-        liveSync: true, liveSyncMaxLatency: 1.2, liveSyncTargetLatency: 0.4,
-        autoCleanupSourceBuffer: true
+        liveBufferLatencyChasing: false, liveSync: false, // our own, tighter catch-up below
+        autoCleanupSourceBuffer: true, autoCleanupMaxBackwardDuration: 10, autoCleanupMinBackwardDuration: 5,
+        accurateSeek: false, fixAudioTimestampGap: false
       }
     );
     player.attachMediaElement(v);
@@ -82,13 +82,21 @@
     status('');
   }
 
-  // Keep it live: jump ahead if we fall behind, reconnect if the picture freezes.
+  // Stay at the live edge: play slightly faster when behind, jump if far behind.
+  const TARGET = 0.08;
+  setInterval(() => {
+    if (!player || !v.buffered.length || v.paused) return;
+    const end = v.buffered.end(v.buffered.length - 1);
+    const lag = end - v.currentTime;
+    if (lag > 1.0) { v.currentTime = end - TARGET; v.playbackRate = 1; }
+    else if (lag > 0.35) v.playbackRate = 1.3;
+    else if (lag > 0.15) v.playbackRate = 1.1;
+    else if (lag <= TARGET + 0.02) v.playbackRate = 1;
+  }, 100);
+
+  // Reconnect if the picture freezes.
   setInterval(() => {
     if (!player) return;
-    if (v.buffered.length) {
-      const end = v.buffered.end(v.buffered.length - 1);
-      if (end - v.currentTime > 2) v.currentTime = end - 0.3;
-    }
     if (!v.paused && v.currentTime === lastTime) {
       if (++stallCount >= 6) retry();
     } else {

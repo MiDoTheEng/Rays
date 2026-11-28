@@ -13,8 +13,8 @@ class TsMuxer {
         const val PID_VIDEO = 0x100
         const val PID_AUDIO = 0x101
 
-        /** Room between the clock (PCR) and when a frame should show (PTS): 0.5 s at 90 kHz. */
-        private const val PTS_DELAY = 45000L
+        /** Room between the clock (PCR) and when a frame should show (PTS): 0.2 s at 90 kHz. TVs wait this long. */
+        private const val PTS_DELAY = 18000L
         private const val MASK33 = 0x1FFFFFFFFL
 
         private val CRC_TABLE = IntArray(256).also { t ->
