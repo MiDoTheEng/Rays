@@ -383,7 +383,8 @@ class MirrorService : Service() {
                 while (!sent && emitted < nowSamples - SAMPLE_RATE / 10) {
                     encode(silence, 0)
                 }
-                if (n <= 0) Thread.sleep(5)
+                // ~one AAC frame of audio arrives every 21 ms; waking every 15 ms instead of 5 ms cuts CPU wake-ups 3x
+                if (n <= 0) Thread.sleep(15)
             } catch (e: Exception) {
                 if (!running) break
                 try { Thread.sleep(20) } catch (_: InterruptedException) { break }
