@@ -182,9 +182,15 @@ class MirrorService : Service() {
         server = srv
 
         acquireLocks()
+        val audioOk = setupAudio(proj)
+        muxer.hasAudio = audioOk
         running = true
         thread(name = "rays-video") { videoLoop(codec) }
-        startAudio(proj)
+        if (audioOk) {
+            val rec = audioRecord!!
+            val enc = audioCodec!!
+            thread(name = "rays-audio") { audioLoop(rec, enc) }
+        }
 
         RaysState.mirroring.value = true
         Caster.onMirroringStarted()
@@ -266,8 +272,11 @@ class MirrorService : Service() {
 
     // ---------- audio ----------
 
-    private fun startAudio(proj: MediaProjection) {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+    /** Prepares sound capture. Returns false if this device won't share its sound. */
+    private fun setupAudio(proj: MediaProjection): Boolean {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return false
+        var rec: AudioRecord? = null
+        var enc: MediaCodec? = null
         try {
             val cfg = AudioPlaybackCaptureConfiguration.Builder(proj)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -280,85 +289,104 @@ class MirrorService : Service() {
                 .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                 .build()
             val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-            val rec = AudioRecord.Builder()
+            rec = AudioRecord.Builder()
                 .setAudioFormat(format)
                 .setBufferSizeInBytes(maxOf(minBuf * 2, 32768))
                 .setAudioPlaybackCaptureConfig(cfg)
                 .build()
-            if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                rec.release()
-                return
-            }
+            if (rec.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("capture not ready")
             val af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 2).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
             }
-            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             enc.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             enc.start()
             rec.startRecording()
+            if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IllegalStateException("capture didn't start")
             audioRecord = rec
             audioCodec = enc
-            thread(name = "rays-audio") { audioLoop(rec, enc) }
+            return true
         } catch (e: Exception) {
-            // No sound capture on this device – picture still works.
+            try { rec?.release() } catch (_: Exception) {}
+            try { enc?.release() } catch (_: Exception) {}
+            return false
         }
     }
 
+    /**
+     * Sends a steady sound track: real sound when something is playing, silence otherwise.
+     * Players need sound without gaps, or the picture freezes waiting for it.
+     */
     private fun audioLoop(rec: AudioRecord, enc: MediaCodec) {
-        val pcm = ByteArray(4096) // 1024 stereo 16-bit frames = one AAC frame
+        val frameBytes = 4096 // 1024 stereo 16-bit samples = one AAC frame
+        val pending = java.io.ByteArrayOutputStream(65536)
+        val readBuf = ByteArray(16384)
+        val silence = ByteArray(frameBytes)
+        val startUs = System.nanoTime() / 1000
+        var emitted = 0L // samples sent so far
         val info = MediaCodec.BufferInfo()
-        var anchorUs = -1L
-        var samples = 0L
+
+        fun encode(pcm: ByteArray, off: Int) {
+            val pts = startUs + emitted * 1_000_000L / SAMPLE_RATE
+            emitted += 1024
+            val inIdx = enc.dequeueInputBuffer(20_000)
+            if (inIdx >= 0) {
+                val ib = enc.getInputBuffer(inIdx)
+                if (ib != null) {
+                    ib.clear()
+                    ib.put(pcm, off, frameBytes)
+                    enc.queueInputBuffer(inIdx, 0, frameBytes, pts, 0)
+                } else {
+                    enc.queueInputBuffer(inIdx, 0, 0, pts, 0)
+                }
+            }
+            while (true) {
+                val o = enc.dequeueOutputBuffer(info, 0)
+                if (o < 0) break
+                if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) {
+                    val b = enc.getOutputBuffer(o)
+                    if (b != null) {
+                        b.position(info.offset)
+                        b.limit(info.offset + info.size)
+                        val aac = ByteArray(info.size)
+                        b.get(aac)
+                        val chunk = synchronized(muxLock) { muxer.audio(aac, info.presentationTimeUs - baseUs) }
+                        server?.publish(chunk, false)
+                    }
+                }
+                enc.releaseOutputBuffer(o, false)
+            }
+        }
+
         while (running) {
-            val n = try { rec.read(pcm, 0, pcm.size) } catch (e: Exception) { -1 }
-            if (n < 0) break
-            if (n == 0) continue
-            val frames = n / 4
-            val nowUs = System.nanoTime() / 1000
-            val expected = nowUs - frames * 1_000_000L / SAMPLE_RATE
-            if (anchorUs < 0) {
-                anchorUs = expected
-                samples = 0
-            }
-            var pts = anchorUs + samples * 1_000_000L / SAMPLE_RATE
-            if (abs(pts - expected) > 200_000) {
-                anchorUs = expected
-                samples = 0
-                pts = expected
-            }
-            samples += frames
             try {
-                val inIdx = enc.dequeueInputBuffer(10_000)
-                if (inIdx >= 0) {
-                    val ib = enc.getInputBuffer(inIdx)
-                    if (ib != null) {
-                        ib.clear()
-                        ib.put(pcm, 0, n)
-                        enc.queueInputBuffer(inIdx, 0, n, pts, 0)
-                    } else {
-                        enc.queueInputBuffer(inIdx, 0, 0, pts, 0)
+                val n = rec.read(readBuf, 0, readBuf.size, AudioRecord.READ_NON_BLOCKING)
+                if (n > 0) pending.write(readBuf, 0, n)
+
+                val nowSamples = (System.nanoTime() / 1000 - startUs) * SAMPLE_RATE / 1_000_000L
+                var sent = false
+                if (pending.size() >= frameBytes) {
+                    val all = pending.toByteArray()
+                    var off = 0
+                    while (all.size - off >= frameBytes) {
+                        // Ahead of real time by more than 0.3 s: drop instead of building delay.
+                        if (emitted - nowSamples < SAMPLE_RATE * 3 / 10) encode(all, off)
+                        off += frameBytes
+                        sent = true
                     }
+                    pending.reset()
+                    pending.write(all, off, all.size - off)
                 }
-                while (true) {
-                    val o = enc.dequeueOutputBuffer(info, 0)
-                    if (o < 0) break
-                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) {
-                        val b = enc.getOutputBuffer(o)
-                        if (b != null) {
-                            b.position(info.offset)
-                            b.limit(info.offset + info.size)
-                            val aac = ByteArray(info.size)
-                            b.get(aac)
-                            val chunk = synchronized(muxLock) { muxer.audio(aac, info.presentationTimeUs - baseUs) }
-                            server?.publish(chunk, false)
-                        }
-                    }
-                    enc.releaseOutputBuffer(o, false)
+                // Nothing playing on the tablet: keep the track going with silence.
+                while (!sent && emitted < nowSamples - SAMPLE_RATE / 10) {
+                    encode(silence, 0)
                 }
+                if (n <= 0) Thread.sleep(5)
             } catch (e: Exception) {
                 if (!running) break
+                try { Thread.sleep(20) } catch (_: InterruptedException) { break }
             }
         }
     }

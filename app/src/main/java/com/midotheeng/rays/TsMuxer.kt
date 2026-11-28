@@ -38,6 +38,9 @@ class TsMuxer {
 
     private val cc = HashMap<Int, Int>()
 
+    /** Only list a sound track when sound is really being sent – players wait for every listed track. */
+    @Volatile var hasAudio = true
+
     private fun nextCc(pid: Int): Int {
         val v = cc[pid] ?: 0
         cc[pid] = (v + 1) and 0x0F
@@ -80,15 +83,17 @@ class TsMuxer {
         )
     )
 
-    private fun pmt(): ByteArray = withCrc(
-        byteArrayOf(
-            0x02, 0xB0.toByte(), 0x17,
+    private fun pmt(): ByteArray {
+        val video = byteArrayOf(0x1B, (0xE0 or (PID_VIDEO shr 8)).toByte(), (PID_VIDEO and 0xFF).toByte(), 0xF0.toByte(), 0x00)
+        val audio = if (hasAudio) byteArrayOf(0x0F, (0xE0 or (PID_AUDIO shr 8)).toByte(), (PID_AUDIO and 0xFF).toByte(), 0xF0.toByte(), 0x00) else ByteArray(0)
+        val sectionLength = 9 + video.size + audio.size + 4
+        val head = byteArrayOf(
+            0x02, (0xB0 or (sectionLength shr 8)).toByte(), (sectionLength and 0xFF).toByte(),
             0x00, 0x01, 0xC1.toByte(), 0x00, 0x00,
-            (0xE0 or (PID_VIDEO shr 8)).toByte(), (PID_VIDEO and 0xFF).toByte(), 0xF0.toByte(), 0x00,
-            0x1B, (0xE0 or (PID_VIDEO shr 8)).toByte(), (PID_VIDEO and 0xFF).toByte(), 0xF0.toByte(), 0x00,
-            0x0F, (0xE0 or (PID_AUDIO shr 8)).toByte(), (PID_AUDIO and 0xFF).toByte(), 0xF0.toByte(), 0x00
+            (0xE0 or (PID_VIDEO shr 8)).toByte(), (PID_VIDEO and 0xFF).toByte(), 0xF0.toByte(), 0x00
         )
-    )
+        return withCrc(head + video + audio)
+    }
 
     private fun psiPacket(pid: Int, section: ByteArray): ByteArray {
         val p = ByteArray(188) { 0xFF.toByte() }

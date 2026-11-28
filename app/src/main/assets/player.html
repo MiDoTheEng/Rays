@@ -50,9 +50,10 @@
     });
   }
 
-  function retry() {
+  function retry(type, detail, info) {
     clearTimeout(retryTimer);
-    status('Reconnecting…');
+    const why = (info && info.msg) ? ' (' + info.msg + ')' : (typeof detail === 'string' ? ' (' + detail + ')' : '');
+    status('Reconnecting…' + why);
     retryTimer = setTimeout(play, 1500);
   }
 
@@ -63,7 +64,7 @@
       return;
     }
     player = mpegts.createPlayer(
-      { type: 'mpegts', isLive: true, url: '/live.ts' },
+      { type: 'mpegts', isLive: true, url: location.origin + '/live.ts' },
       {
         enableWorker: true, enableStashBuffer: false, stashInitialSize: 128 * 1024, lazyLoad: false,
         liveBufferLatencyChasing: true, liveBufferLatencyMaxLatency: 1.2, liveBufferLatencyMinRemain: 0.2,
@@ -73,7 +74,7 @@
     );
     player.attachMediaElement(v);
     player.on(mpegts.Events.ERROR, retry);
-    player.on(mpegts.Events.LOADING_COMPLETE, retry);
+    player.on(mpegts.Events.LOADING_COMPLETE, () => retry());
     player.load();
     const p = player.play();
     if (p && p.catch) p.catch(() => {});
@@ -89,10 +90,10 @@
       if (end - v.currentTime > 2) v.currentTime = end - 0.3;
     }
     if (!v.paused && v.currentTime === lastTime) {
-      if (++stallCount >= 5) retry();
+      if (++stallCount >= 6) retry();
     } else {
       stallCount = 0;
-      if (st.textContent === 'Reconnecting…') status('');
+      if (st.textContent.startsWith('Reconnecting') || st.textContent === 'Connecting…') status('');
     }
     lastTime = v.currentTime;
   }, 1000);
