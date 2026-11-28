@@ -275,7 +275,7 @@ class MainActivity : ComponentActivity() {
         return out
     }
 
-    private fun setHd(v: Boolean) {
+    private fun saveHd(v: Boolean) {
         hd = v
         getSharedPreferences("rays", MODE_PRIVATE).edit().putBoolean("hd", v).apply()
     }
@@ -379,9 +379,9 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(20.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Picture", color = Ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                        Chip("Smooth 720p", !hd, enabled = !mirroring) { setHd(false) }
+                        Chip("Smooth 720p", !hd, enabled = !mirroring) { saveHd(false) }
                         Spacer(Modifier.width(8.dp))
-                        Chip("Sharp 1080p", hd, enabled = !mirroring) { setHd(true) }
+                        Chip("Sharp 1080p", hd, enabled = !mirroring) { saveHd(true) }
                     }
 
                     Spacer(Modifier.height(22.dp))
